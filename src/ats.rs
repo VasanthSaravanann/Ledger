@@ -178,7 +178,7 @@ impl Roster {
                 .map_err(|error| annotate(error, row, "FIRST_NAME"))?;
 
             let applied_at = applied_column
-                .map(&cell)
+                .map(cell)
                 .filter(|value| !value.trim().is_empty())
                 .map(|value| parse_date(value, row))
                 .transpose()?;

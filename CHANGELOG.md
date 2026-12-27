@@ -53,6 +53,13 @@ four checks ok), focused `cargo mutants` runs (all caught on the previously miss
 functions; the only two `--lib`-only misses were `RenderedEmail::digest`, now covered by
 a unit test as well). Web lint, tests and the Vercel preset build are unchanged.
 
+### Fix the new stable-clippy borrow lint in the ATS import
+
+CI's stable toolchain advanced to 1.101 and flagged the pre-existing `.map(&cell)`
+in `src/ats.rs` as `clippy::needless-borrows-for-generic-args` under `-D warnings`.
+Changed it to `.map(cell)`; behaviour is identical because the closure is `Copy`.
+Verified with stable 1.101 clippy and the full test suite.
+
 ## 2026-11-25
 
 ### Update the project skill for the completed plan run
