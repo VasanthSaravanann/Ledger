@@ -1,0 +1,7 @@
+# cargo-mutants configuration.
+#
+# The only excluded mutant is mathematically equivalent to the original code:
+# `current_schema_version()` returns `SCHEMA_VERSION`, which is 1, so replacing
+# the function body with `1` cannot be distinguished by any test. The `with 0`
+# mutation is still tested and must fail.
+exclude_re = ["current_schema_version.*with 1$"]

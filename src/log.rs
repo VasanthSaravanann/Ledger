@@ -769,4 +769,149 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn delivery_status_displays_and_parses_its_codes() {
+        for status in DeliveryStatus::ALL {
+            assert_eq!(status.to_string(), status.code());
+            let parsed: DeliveryStatus = status.to_string().parse().expect("parses");
+            assert_eq!(parsed, status);
+        }
+        let parsed: DeliveryStatus = " SENT ".parse().expect("trims and folds case");
+        assert_eq!(parsed, DeliveryStatus::Sent);
+        assert!("bogus".parse::<DeliveryStatus>().is_err());
+    }
+
+    #[test]
+    fn missing_schema_version_defaults_to_the_current_version() {
+        let (store, dir) = temp_store("schema-default");
+        let mut log = SendLog::open(&store).expect("log");
+        let entry = log.append(draft(), at(2)).expect("send");
+        let mut value = serde_json::to_value(&entry).expect("json");
+        value
+            .as_object_mut()
+            .expect("entry object")
+            .remove("schema_version");
+        let restored: SendEntry = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(restored.schema_version, SCHEMA_VERSION);
+        assert_eq!(current_schema_version(), SCHEMA_VERSION);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_log_is_empty_and_an_appended_log_is_not() {
+        let (store, dir) = temp_store("empty");
+        let mut log = SendLog::open(&store).expect("log");
+        assert!(log.is_empty());
+        assert_eq!(log.len(), 0);
+        log.append(draft(), at(2)).expect("send");
+        assert!(!log.is_empty());
+        assert_eq!(log.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_block_reason_renders_a_specific_message() {
+        let cases = [
+            (
+                BlockReason::MissingDisposition,
+                "no completed disposition record",
+            ),
+            (
+                BlockReason::GateUnavailable {
+                    gate: GateKind::RightToWork,
+                },
+                "no documented requisition facts",
+            ),
+            (
+                BlockReason::AnswerMismatch {
+                    gate: GateKind::RightToWork,
+                    declared: GateAnswer::NotHeld,
+                    recorded: GateAnswer::Expired,
+                },
+                "contradicts the application answer",
+            ),
+            (
+                BlockReason::EmailMismatch {
+                    export: CandidateEmail::try_from("export@example.com").expect("email"),
+                    form: CandidateEmail::try_from("form@example.com").expect("email"),
+                },
+                "does not match the ATS export email",
+            ),
+            (
+                BlockReason::AwaitingSecondPersonQa {
+                    scope: QaScope::GateFullCheck,
+                },
+                "second-person QA is not recorded",
+            ),
+            (
+                BlockReason::GateNotInRequisition {
+                    gate: GateKind::Licence,
+                },
+                "is not screened on by this requisition",
+            ),
+        ];
+        for (reason, needle) in cases {
+            let rendered = reason.to_string();
+            assert!(!rendered.is_empty());
+            assert!(rendered.contains(needle), "{rendered:?} missing {needle:?}");
+        }
+    }
+
+    fn blocked_attempt(
+        requisition: &RequisitionId,
+        application: &ApplicationId,
+        reason: BlockReason,
+    ) -> BlockedAttempt {
+        BlockedAttempt {
+            at: at(5),
+            requisition: requisition.clone(),
+            application_id: application.clone(),
+            candidate_email: None,
+            reason,
+        }
+    }
+
+    #[test]
+    fn blocked_log_dedupes_on_requisition_application_and_reason() {
+        let (store, dir) = temp_store("blocked-dedupe");
+        let mut log = BlockedLog::open(&store).expect("blocked");
+        let req1 = RequisitionId::try_from("REQ-1").expect("req");
+        let req2 = RequisitionId::try_from("REQ-2").expect("req");
+        let req3 = RequisitionId::try_from("REQ-3").expect("req");
+        let app1 = ApplicationId::try_from("APP-1").expect("app");
+        let app2 = ApplicationId::try_from("APP-2").expect("app");
+        let missing = BlockReason::MissingDisposition;
+        let unavailable = BlockReason::GateUnavailable {
+            gate: GateKind::RightToWork,
+        };
+
+        let first = blocked_attempt(&req1, &app1, missing.clone());
+        assert!(log.record(first.clone()).expect("record"));
+        assert!(!log.record(first.clone()).expect("duplicate"));
+        assert_eq!(log.attempts().len(), 1);
+        assert!(log.blocked_before(&first));
+
+        let different_reason = blocked_attempt(&req1, &app1, unavailable);
+        assert!(!log.blocked_before(&different_reason));
+        assert!(log.record(different_reason).expect("record"));
+
+        let other_app = blocked_attempt(&req1, &app2, missing.clone());
+        assert!(!log.blocked_before(&other_app));
+        assert!(log.record(other_app).expect("record"));
+
+        let other_req = blocked_attempt(&req2, &app1, missing);
+        assert!(!log.blocked_before(&other_req));
+        assert!(log.record(other_req).expect("record"));
+
+        assert_eq!(log.attempts().len(), 4);
+        assert_eq!(log.count_for(&req1), 3);
+        assert_eq!(log.count_for(&req2), 1);
+        assert_eq!(log.count_for(&req3), 0);
+
+        let reopened = BlockedLog::open(&store).expect("reopen");
+        assert_eq!(reopened.attempts().len(), 4);
+        assert_eq!(reopened.count_for(&req1), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

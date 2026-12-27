@@ -94,6 +94,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - uses: taiki-e/install-action@cargo-fuzz
+      - run: cargo install cargo-fuzz --locked
       - run: cargo fuzz run parse_csv -- -max_total_time=60
       - run: cargo fuzz run parse_log -- -max_total_time=60

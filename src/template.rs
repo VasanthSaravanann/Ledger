@@ -499,3 +499,235 @@ fn missing_slot(slot: &str) -> Error {
         slot: slot.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disposition::Disposition;
+    use crate::gate::GateKind;
+    use crate::id::{RequisitionId, TemplateKind};
+    use crate::requisition::{Requisition, RequisitionDraft, Sender};
+    use chrono::TimeZone;
+    use std::collections::BTreeMap;
+
+    fn version() -> TextVersion {
+        TextVersion::parse("v1.0").expect("version")
+    }
+
+    fn required_literals(kind: TemplateKind) -> Vec<&'static str> {
+        match kind {
+            TemplateKind::Gate => vec![
+                "CANDIDATE_NAME",
+                "ROLE_TITLE",
+                "EMPLOYER",
+                "SENDER_NAME",
+                "SENDER_TITLE",
+                "REPLY_TO",
+                "GATE_TEXT_BLOCK",
+                "VALUE_LINKS",
+            ],
+            TemplateKind::Field => vec![
+                "CANDIDATE_NAME",
+                "ROLE_TITLE",
+                "EMPLOYER",
+                "SENDER_NAME",
+                "SENDER_TITLE",
+                "REPLY_TO",
+                "ROLE_LEVEL_PARAGRAPH",
+                "FEEDBACK_DECLINE",
+                "REENGAGEMENT_LINE",
+                "VALUE_LINKS",
+            ],
+            TemplateKind::Admin => vec![
+                "CANDIDATE_NAME",
+                "ROLE_TITLE",
+                "EMPLOYER",
+                "SENDER_NAME",
+                "SENDER_TITLE",
+                "REPLY_TO",
+                "ADMIN_REASON",
+                "REENGAGEMENT_LINE",
+                "VALUE_LINKS",
+            ],
+        }
+    }
+
+    fn body_from(slots: &[&str]) -> String {
+        slots
+            .iter()
+            .map(|slot| format!("{{{{{slot}}}}}"))
+            .collect::<Vec<String>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn required_slots_match_the_contract_and_are_enforced() {
+        for kind in TemplateKind::ALL {
+            let expected = required_literals(kind);
+            assert_eq!(required_slots(kind), expected.as_slice());
+
+            let body = body_from(&expected);
+            assert!(
+                EmailTemplate::try_new(kind, version(), "Update on your application", body.clone())
+                    .is_ok()
+            );
+
+            for missing in &expected {
+                let remaining: Vec<&str> = expected
+                    .iter()
+                    .copied()
+                    .filter(|slot| slot != missing)
+                    .collect();
+                let result = EmailTemplate::try_new(
+                    kind,
+                    version(),
+                    "Update on your application",
+                    body_from(&remaining),
+                );
+                assert!(
+                    matches!(result, Err(Error::Invalid { .. })),
+                    "Template {} without {{{{{missing}}}}} must be rejected, got {result:?}",
+                    kind.letter()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn try_new_rejects_bad_subjects_unknown_slots_and_unclosed_slots() {
+        let body = body_from(&required_literals(TemplateKind::Gate));
+        assert!(matches!(
+            EmailTemplate::try_new(TemplateKind::Gate, version(), "line\nbreak", &body),
+            Err(Error::Invalid { .. })
+        ));
+        assert!(matches!(
+            EmailTemplate::try_new(TemplateKind::Gate, version(), "carriage\rreturn", &body),
+            Err(Error::Invalid { .. })
+        ));
+        let with_unknown = format!("{body} {{{{NOT_A_SLOT}}}}");
+        assert!(matches!(
+            EmailTemplate::try_new(
+                TemplateKind::Gate,
+                version(),
+                "Update on your application",
+                with_unknown
+            ),
+            Err(Error::UnknownSlot(slot)) if slot == "NOT_A_SLOT"
+        ));
+        let unclosed = format!("{body} {{{{OOPS");
+        assert!(matches!(
+            EmailTemplate::try_new(
+                TemplateKind::Gate,
+                version(),
+                "Update on your application",
+                unclosed
+            ),
+            Err(Error::UnclosedSlot(_))
+        ));
+    }
+
+    #[test]
+    fn slots_finds_every_slot_in_order_and_reports_the_exact_unclosed_offset() {
+        assert_eq!(
+            slots("Hi {{NAME}} and {{ ROLE }}!").expect("slots"),
+            vec!["NAME", "ROLE"]
+        );
+        assert_eq!(
+            slots("{{A}}{{B}}{{C}}").expect("slots"),
+            vec!["A", "B", "C"]
+        );
+        let text = "{{A}} x {{B";
+        let offset = text.find(" x ").expect("marker");
+        assert!(matches!(
+            slots(text),
+            Err(Error::UnclosedSlot(at)) if at == offset
+        ));
+    }
+
+    fn requisition() -> Requisition {
+        Requisition::new(
+            RequisitionDraft {
+                id: RequisitionId::try_from("REQ-1").expect("id"),
+                employer: "Example Health".to_owned(),
+                title: "Registered Nurse".to_owned(),
+                reply_to: Mailbox::try_from("careers-feedback@example.com.au").expect("mailbox"),
+                sender: Sender::try_new("R. Patel", "Coordinator").expect("sender"),
+                gates: vec![GateKind::RightToWork],
+                facts: BTreeMap::new(),
+            },
+            Utc.with_ymd_and_hms(2026, 11, 24, 9, 0, 0)
+                .single()
+                .expect("timestamp"),
+        )
+        .expect("requisition")
+    }
+
+    fn context_field<'a>(
+        requisition: &'a Requisition,
+        disposition: &'a Disposition,
+    ) -> MergeContext<'a> {
+        MergeContext {
+            candidate_first_name: "Ada",
+            requisition,
+            disposition,
+            gate_text: None,
+        }
+    }
+
+    #[test]
+    fn merge_substitutes_every_slot_and_reports_the_exact_unclosed_offset() {
+        let requisition = requisition();
+        let disposition = Disposition::Field;
+        let context = context_field(&requisition, &disposition);
+        assert_eq!(
+            merge("Dear {{CANDIDATE_NAME}} at {{EMPLOYER}}!", &context).expect("merged"),
+            "Dear Ada at Example Health!"
+        );
+
+        let text = "{{CANDIDATE_NAME}} then {{ROLE_TITLE";
+        let offset = text.find(" then ").expect("marker");
+        assert!(matches!(
+            merge(text, &context),
+            Err(Error::UnclosedSlot(at)) if at == offset
+        ));
+    }
+
+    #[test]
+    fn templates_report_approval_and_completeness_truthfully() {
+        let seed = Templates::seed();
+        assert!(seed.is_complete());
+        assert!(!seed.is_approved());
+
+        let mut incomplete = seed.clone();
+        incomplete.items.pop();
+        assert!(!incomplete.is_complete());
+    }
+
+    #[test]
+    fn rendered_email_display_is_the_subject_and_body() {
+        let email = RenderedEmail {
+            subject: "Update".to_owned(),
+            body: "Dear Ada".to_owned(),
+        };
+        assert_eq!(format!("{email}"), "Subject: Update\n\nDear Ada");
+    }
+
+    #[test]
+    fn rendered_email_digest_covers_subject_and_body() {
+        let email = RenderedEmail {
+            subject: "Update".to_owned(),
+            body: "Dear Ada".to_owned(),
+        };
+        assert_eq!(email.digest(), sha256_hex(b"Update\nDear Ada"));
+        let changed_subject = RenderedEmail {
+            subject: "Other".to_owned(),
+            body: "Dear Ada".to_owned(),
+        };
+        assert_ne!(email.digest(), changed_subject.digest());
+        let changed_body = RenderedEmail {
+            subject: "Update".to_owned(),
+            body: "Dear Grace".to_owned(),
+        };
+        assert_ne!(email.digest(), changed_body.digest());
+    }
+}

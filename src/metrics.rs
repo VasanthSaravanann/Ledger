@@ -550,4 +550,189 @@ mod tests {
             assert_eq!(value.code().parse::<SignalValue>().expect("parses"), value);
         }
     }
+
+    #[test]
+    fn codes_and_displays_are_exact() {
+        assert_eq!(SignalValue::Yes.to_string(), "yes");
+        assert_eq!(SignalValue::Somewhat.to_string(), "somewhat");
+        assert_eq!(SignalValue::No.to_string(), "no");
+        assert_eq!(Rating::Green.code(), "green");
+        assert_eq!(Rating::Amber.code(), "amber");
+        assert_eq!(Rating::Red.code(), "red");
+        assert_eq!(Rating::Green.to_string(), "green");
+        assert_eq!(Rating::Amber.to_string(), "amber");
+        assert_eq!(Rating::Red.to_string(), "red");
+    }
+
+    fn send_entry(
+        id: &str,
+        disposition: crate::disposition::DispositionKind,
+        status: DeliveryStatus,
+    ) -> SendEntry {
+        SendEntry {
+            seq: 0,
+            prev_hash: crate::log::GENESIS_HASH.to_owned(),
+            entry_hash: String::new(),
+            schema_version: 1,
+            send_id: crate::id::SendId::try_from(id).expect("send id"),
+            application_id: crate::id::ApplicationId::try_from("APP-1").expect("app"),
+            candidate_first_name: "Ada".to_owned(),
+            candidate_email: crate::id::CandidateEmail::try_from("ada@example.com").expect("email"),
+            requisition: RequisitionId::try_from("REQ-1").expect("req"),
+            recruiter: crate::id::RecruiterId::try_from("rec-1").expect("recruiter"),
+            decision_maker: crate::id::DecisionMakerId::try_from("dm-1").expect("dm"),
+            disposition_id: crate::id::DispositionId::try_from("DSP-1").expect("dsp"),
+            disposition,
+            gate_code: None,
+            captured_at: Utc::now(),
+            sent_at: Utc::now(),
+            template: disposition.template_kind(),
+            text_version: crate::id::TextVersion::parse("v1.0").expect("version"),
+            subject: "Subject".to_owned(),
+            body: "Body".to_owned(),
+            text_digest: "digest".to_owned(),
+            delivery_status: status,
+        }
+    }
+
+    fn mismatch_attempt() -> BlockedAttempt {
+        BlockedAttempt {
+            at: Utc::now(),
+            requisition: RequisitionId::try_from("REQ-1").expect("req"),
+            application_id: crate::id::ApplicationId::try_from("APP-1").expect("app"),
+            candidate_email: None,
+            reason: BlockReason::AnswerMismatch {
+                gate: crate::gate::GateKind::RightToWork,
+                declared: crate::gate::GateAnswer::NotHeld,
+                recorded: crate::gate::GateAnswer::NotHeld,
+            },
+        }
+    }
+
+    fn yes_signal() -> Signal {
+        Signal {
+            requisition: RequisitionId::try_from("REQ-1").expect("id"),
+            value: SignalValue::Yes,
+            at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn compute_uses_each_input_and_its_exact_formula() {
+        let sends = vec![
+            send_entry(
+                "SND-1",
+                crate::disposition::DispositionKind::Gate,
+                DeliveryStatus::Sent,
+            ),
+            send_entry(
+                "SND-2",
+                crate::disposition::DispositionKind::Gate,
+                DeliveryStatus::Sent,
+            ),
+            send_entry(
+                "SND-3",
+                crate::disposition::DispositionKind::Gate,
+                DeliveryStatus::Queued,
+            ),
+            send_entry(
+                "SND-4",
+                crate::disposition::DispositionKind::Field,
+                DeliveryStatus::Failed,
+            ),
+        ];
+        let replies = vec![Reply {
+            requisition: RequisitionId::try_from("REQ-1").expect("req"),
+            received_at: Utc::now(),
+            scenario: None,
+            application_id: None,
+        }];
+        let blocked = vec![mismatch_attempt()];
+        let signals = vec![
+            yes_signal(),
+            Signal {
+                requisition: RequisitionId::try_from("REQ-1").expect("id"),
+                value: SignalValue::Somewhat,
+                at: Utc::now(),
+            },
+        ];
+
+        let metrics = Metrics::compute(&sends, &replies, &blocked, &signals, &[]);
+        assert_eq!(metrics.sends, 4);
+        assert_eq!(metrics.confirmed, 2);
+        assert_eq!(metrics.queued, 1);
+        assert_eq!(metrics.replies, 1);
+        assert_eq!(metrics.blocked, 1);
+        assert_eq!(metrics.gate_sends, 3);
+        assert_eq!(metrics.gate_mismatches, 1);
+        assert!((metrics.reply_volume_per_1000 - 250.0).abs() < 1e-9);
+        assert!((metrics.form_block_rate - 0.2).abs() < 1e-9);
+        assert!((metrics.gate_mismatch_rate - 0.25).abs() < 1e-9);
+        assert_eq!(metrics.candidate_value_yes_share, Some(0.5));
+        assert_eq!(metrics.signals.get(&SignalValue::Yes), Some(&1));
+        assert_eq!(metrics.signals.get(&SignalValue::Somewhat), Some(&1));
+        assert_eq!(metrics.ratings.candidate_value, Some(Rating::Amber));
+        assert_eq!(metrics.delivered(&sends), 3);
+    }
+
+    #[test]
+    fn metrics_display_reports_every_line_and_both_value_states() {
+        let sends = vec![
+            send_entry(
+                "SND-1",
+                crate::disposition::DispositionKind::Gate,
+                DeliveryStatus::Sent,
+            ),
+            send_entry(
+                "SND-2",
+                crate::disposition::DispositionKind::Gate,
+                DeliveryStatus::Sent,
+            ),
+            send_entry(
+                "SND-3",
+                crate::disposition::DispositionKind::Gate,
+                DeliveryStatus::Queued,
+            ),
+            send_entry(
+                "SND-4",
+                crate::disposition::DispositionKind::Field,
+                DeliveryStatus::Failed,
+            ),
+        ];
+        let replies = vec![Reply {
+            requisition: RequisitionId::try_from("REQ-1").expect("req"),
+            received_at: Utc::now(),
+            scenario: None,
+            application_id: None,
+        }];
+        let blocked = vec![mismatch_attempt()];
+        let signals = vec![
+            yes_signal(),
+            Signal {
+                requisition: RequisitionId::try_from("REQ-1").expect("id"),
+                value: SignalValue::Somewhat,
+                at: Utc::now(),
+            },
+        ];
+        let rendered = Metrics::compute(&sends, &replies, &blocked, &signals, &[]).to_string();
+        for line in [
+            "sends:              4\n",
+            "confirmed:          2\n",
+            "queued:             1\n",
+            "replies:            1\n",
+            "blocked:            1\n",
+            "gate sends:         3\n",
+            "gate mismatches:    1\n",
+            "reply volume:       250.0 per 1,000  [red]\n",
+            "form-block rate:    20.0%  [amber]\n",
+            "gate-mismatch rate: 25.0%  [red]\n",
+            "candidate value:    50.0% yes  [amber]",
+        ] {
+            assert!(rendered.contains(line), "{rendered:?} missing {line:?}");
+        }
+
+        let empty = Metrics::compute(&[], &[], &[], &[], &[]).to_string();
+        assert!(empty.contains("candidate value:    no signals recorded"));
+        assert!(empty.contains("sends:              0"));
+    }
 }

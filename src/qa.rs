@@ -215,4 +215,51 @@ mod tests {
     fn gate_checks_are_always_in_scope() {
         assert_eq!(scope_for(&Disposition::Field), QaScope::RandomTenPercent);
     }
+
+    fn qa_record(requisition: &RequisitionId, application: &ApplicationId) -> QaRecord {
+        QaRecord {
+            application_id: application.clone(),
+            requisition: requisition.clone(),
+            qa: QaId::try_from("QA-1").expect("qa id"),
+            at: Utc::now(),
+            scope: QaScope::GateFullCheck,
+        }
+    }
+
+    #[test]
+    fn qa_log_records_once_and_counts_per_requisition() {
+        let dir = std::env::temp_dir().join(format!(
+            "ledger-qa-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).expect("workspace");
+        let mut log = QaLog::open(&store).expect("qa");
+        assert!(log.records().is_empty());
+        let req1 = RequisitionId::try_from("REQ-1").expect("req");
+        let req2 = RequisitionId::try_from("REQ-2").expect("req");
+        let req3 = RequisitionId::try_from("REQ-3").expect("req");
+        let app1 = ApplicationId::try_from("APP-1").expect("app");
+        let app2 = ApplicationId::try_from("APP-2").expect("app");
+        let app3 = ApplicationId::try_from("APP-3").expect("app");
+        assert_eq!(log.count_for(&req1), 0);
+
+        assert!(log.record(qa_record(&req1, &app1)).expect("record"));
+        assert!(!log.record(qa_record(&req1, &app1)).expect("duplicate"));
+        assert!(log.record(qa_record(&req1, &app2)).expect("record"));
+        assert!(log.record(qa_record(&req2, &app1)).expect("record"));
+
+        assert_eq!(log.records().len(), 3);
+        assert_eq!(log.count_for(&req1), 2);
+        assert_eq!(log.count_for(&req2), 1);
+        assert_eq!(log.count_for(&req3), 0);
+        assert!(log.approved(&req1, &app1));
+        assert!(!log.approved(&req1, &app3));
+
+        let reopened = QaLog::open(&store).expect("reopen");
+        assert_eq!(reopened.records().len(), 3);
+        assert_eq!(reopened.count_for(&req1), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

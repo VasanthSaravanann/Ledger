@@ -42,7 +42,7 @@ hosted tenancy, no Windows binary, no generated static site.
 - Rust 2024, MSRV **1.85** (compiled in CI), 11 direct crates plus one dev-dependency
   (`proptest`), **no network crates** in the default graph. Optional `ui` feature adds
   axum + tokio.
-- 34 modules, ~15.3k lines, **155 tests** (163 with `--features ui`), including three
+- 34 modules, ~15.3k lines, **172 tests** (180 with `--features ui`), including three
   proptest suites.
 - 26 top-level CLI commands, `--json` on every one (a single global flag: one object on
   stdout, nothing on stderr).
@@ -170,8 +170,8 @@ tail) · `4` lock contention.
 
 ```bash
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
-cargo test --locked                 # 155
-cargo test --locked --features ui   # 163
+cargo test --locked                 # 172
+cargo test --locked --features ui   # 180
 cargo build --release --features ui # build the ui feature last: plain build drops it
 
 ./target/release/ledger demo seed --data /tmp/pilot --force --record

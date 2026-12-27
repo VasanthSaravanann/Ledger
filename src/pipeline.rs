@@ -363,3 +363,21 @@ pub fn roster_matches(roster: &Roster, requisition: &RequisitionId) -> bool {
 pub fn template_for(disposition: &Disposition) -> TemplateKind {
     disposition.kind().template_kind()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roster_must_match_the_requisition() {
+        let requisition = RequisitionId::try_from("REQ-1").expect("req");
+        let other = RequisitionId::try_from("REQ-2").expect("other req");
+        let roster = Roster {
+            requisition: requisition.clone(),
+            applicants: Vec::new(),
+            excluded_not_initial_screen: 0,
+        };
+        assert!(roster_matches(&roster, &requisition));
+        assert!(!roster_matches(&roster, &other));
+    }
+}

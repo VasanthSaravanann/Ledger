@@ -27,6 +27,32 @@ what was tried, what was removed on purpose, and the mistakes worth not repeatin
 
 ---
 
+## 2026-12-27
+
+### Fix the scheduled CI: refresh the lock, kill the missed mutants, repair fuzz install
+
+The weekly scheduled `ci` run had failed on `18f96bb` since 30 November in three jobs.
+`supply-chain` rejected the lock on a yanked `serde 1.0.229`; the advisory database also
+flagged `serde_json 1.0.154` and `curve25519-dalek 4.1.4` (RUSTSEC-2026-0620), and the
+only patched path is `ed25519-dalek 3.0.0` → `curve25519-dalek 5.1.1`. The code compiled
+against the 3.0 API unchanged and the deterministic fixture still matches. `fuzz` failed
+because `taiki-e/install-action@cargo-fuzz` no longer has a tool tag; the workflow now
+runs `cargo install cargo-fuzz --locked`.
+
+`mutants` reported 55 missed mutants across `log`, `metrics`, `pipeline`, `qa` and
+`template`. Added unit tests for the real behaviour — every `BlockReason` render,
+blocked-log dedupe on all three keys, QA dedupe and per-requisition counts, metric
+formulas and Display lines, exact slot validation and merge offsets, template
+completeness/approval, and schema-version defaulting — leaving only the mathematically
+equivalent `current_schema_version -> 1` mutant, excluded with its reason in
+`.cargo/mutants.toml`. The tree is now 172 tests (180 with `ui`).
+
+Verified: `cargo test --locked` (172), `cargo test --locked --features ui` (180),
+`cargo clippy --all-targets --all-features -- -D warnings`, `cargo deny check` (all
+four checks ok), focused `cargo mutants` runs (all caught on the previously missed
+functions; the only two `--lib`-only misses were `RenderedEmail::digest`, now covered by
+a unit test as well). Web lint, tests and the Vercel preset build are unchanged.
+
 ## 2026-11-25
 
 ### Update the project skill for the completed plan run
