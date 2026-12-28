@@ -27,6 +27,19 @@ what was tried, what was removed on purpose, and the mistakes worth not repeatin
 
 ---
 
+## 2026-12-28
+
+### Fix the parse_log fuzz target's missing serde_json dependency
+
+The scheduled `ci / fuzz` job failed in 2m21s building `parse_log`: the target calls
+`serde_json::from_str::<ledger::log::SendEntry>` but `fuzz/Cargo.toml` never declared
+`serde_json`, so `cargo fuzz` could not compile it. `parse_csv` was unaffected. Added
+`serde_json = "1"` to the fuzz crate's dependencies.
+
+Verified: `cargo +nightly fuzz build parse_log`, `cargo +nightly fuzz build parse_csv`,
+and 8-second fuzz runs of both targets (58,189 and 323,614 executions, no crashes);
+`cargo test --locked` passes (172 tests).
+
 ## 2026-12-27
 
 ### Fix the scheduled CI: refresh the lock, kill the missed mutants, repair fuzz install
